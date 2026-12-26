@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel GILAT · sofIA</title>
+<style>
+  html,body{margin:0;height:100%;background:#04101f;color:#e6f6ff;font-family:Arial,sans-serif}
+  iframe{border:0;width:100%;height:100%}
+</style>
+</head>
+<body>
+<iframe id="panel" allow="microphone; autoplay"></iframe>
+<script>
+// Esta página presta el micrófono al dashboard que muestra dentro.
+let url = localStorage.getItem('urlPanel');
+if (!url) {
+  url = (prompt('Pega el enlace de tu dashboard (termina en /exec):') || '').trim();
+  if (url.startsWith('https://script.google.com/')) localStorage.setItem('urlPanel', url);
+  else url = '';
+}
+if (url) document.getElementById('panel').src = url;
+else document.body.textContent = 'Falta el enlace del dashboard. Recarga la página para ponerlo.';
+
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const ALTO = /\b(detente|silencio|callate|basta|para de hablar|deja de hablar|sofia para|ya para)\b/;
+const limpio = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/ +/g, ' ').trim();
+let panel = null, origen = '', activo = false, rec = null, ocupado = false, diciendo = '';
+
+const enviar = m => panel && panel.postMessage(m, origen);
+function apagar(aviso) {
+  activo = false;
+  if (rec) rec.abort();
+  rec = null;
+  enviar({ tipo: 'mic', activo: false, aviso: aviso || '' });
+}
+function escuchar() {
+  if (!activo) return;
+  const r = rec = new Rec();
+  r.lang = 'es-PE';
+  r.interimResults = true;
+  r.continuous = true;
+  r.onresult = e => {
+    if (r !== rec) return;
+    const res = e.results[e.results.length - 1];
+    const texto = res[0].transcript.trim(), t = limpio(texto);
+    const corto = /^(sofia )?(para|alto|stop)( sofia| por favor)?$/.test(t);
+    const orden = t.match(ALTO);
+    // Si la frase está en lo que ella misma dice, es eco del parlante y se ignora.
+    if (ocupado) {
+      if ((orden && !diciendo.includes(orden[0])) || (corto && !diciendo.includes(t))) { enviar({ tipo: 'parar' }); reiniciar(); }
+    } else if (res.isFinal && texto) {
+      if (corto || (orden && t.split(' ').length <= 5)) enviar({ tipo: 'parar' });
+      else { ocupado = true; enviar({ tipo: 'oido', texto: texto }); }
+      reiniciar();
+    }
+  };
+  r.onerror = e => {
+    if (r !== rec || e.error === 'aborted' || e.error === 'no-speech') return;
+    apagar(e.error === 'not-allowed' ? 'Permite el micrófono en el candado junto a la dirección.' : 'Error de micrófono: ' + e.error);
+  };
+  r.onend = () => { if (r === rec) setTimeout(() => { if (r === rec) escuchar(); }, 300); };
+  try { r.start(); } catch (e) { apagar('No pude abrir el micrófono.'); }
+}
+function reiniciar() { if (rec) rec.abort(); rec = null; setTimeout(() => { if (!rec) escuchar(); }, 400); }
+
+window.addEventListener('message', e => {
+  if (!/^https:\/\/[a-z0-9.-]+\.googleusercontent\.com$/.test(e.origin) || !e.data) return;
+  const m = e.data;
+  if (m.tipo === 'sofia-hola') { panel = e.source; origen = e.origin; enviar({ tipo: 'listo' }); return; }
+  if (e.source !== panel) return;
+  if (m.tipo === 'pedir-mic') {
+    if (!Rec) return apagar('Este navegador no reconoce voz. Usa Chrome.');
+    if (activo) return apagar('Micrófono apagado.');
+    activo = true;
+    enviar({ tipo: 'mic', activo: true });
+    escuchar();
+  }
+  if (m.tipo === 'apagar-mic') apagar();
+  if (m.tipo === 'estado') {
+    const antes = ocupado;
+    ocupado = m.ocupado;
+    diciendo = limpio(m.diciendo || '');
+    if (antes && !ocupado && activo) reiniciar(); // descarta lo que captó mientras ella hablaba
+  }
+});
+</script>
+</body>
+</html>
