@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voz · Panel GILAT</title>
+<style>
+  body{font-family:Arial,sans-serif;background:#0f172a;color:#f8fafc;margin:0;padding:16px;text-align:center}
+  button{font-size:18px;padding:14px 22px;margin:6px;border:0;border-radius:30px;background:#2563eb;color:#fff}
+  #chat{text-align:left;margin-top:16px;line-height:1.4}
+</style>
+</head>
+<body>
+<h2>🎙️ Asistente de voz</h2>
+<p id="estado">Toca Hablar para empezar.</p>
+<button id="hablar">Hablar</button><button id="parar">Parar</button>
+<div style="display:flex;gap:6px;margin-top:8px"><select id="sel-voz" style="flex:1;min-width:0;padding:6px;color:#111;background:#fff"></select><button id="probar-voz" type="button">Probar</button></div>
+<div id="chat"></div>
+<script>
+const $ = id => document.getElementById(id);
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, activo = false, esperando = false, voz = null;
+
+function estado(t) { $('estado').textContent = t; }
+function linea(quien, t) {
+  const p = document.createElement('p');
+  p.textContent = quien + ': ' + t;
+  $('chat').prepend(p);
+}
+function escuchar() {
+  if (!activo || esperando) return;
+  if (rec) rec.abort();
+  const r = rec = new Rec();
+  r.lang = 'es-PE';
+  let oido = false;
+  r.onresult = e => {
+    const texto = e.results[0][0].transcript;
+    oido = true;
+    esperando = true;
+    linea('Tú', texto);
+    estado('Pensando...');
+    window.opener.postMessage({ tipo: 'pregunta', texto: texto }, '*');
+  };
+  r.onerror = e => {
+    if (e.error !== 'aborted' && e.error !== 'no-speech') { activo = false; estado('Error de micrófono: ' + e.error); }
+  };
+  r.onend = () => {
+    if (r === rec && !oido && activo) { activo = false; estado('No escuché nada. Toca Hablar.'); }
+  };
+  r.start();
+  estado('Te escucho...');
+}
+function decir(texto) {
+  speechSynthesis.cancel();
+  voz = new SpeechSynthesisUtterance(texto);
+  aplicarVoz(voz);
+  estado('Respondiendo...');
+  voz.onend = escuchar;
+  speechSynthesis.speak(voz);
+}
+
+  // Voz: prefiere mujer con acento latino; la elección se puede cambiar en la lista.
+  const PREFERIDAS = ['camila','dalia','paulina','sabina','paloma','elena','salome','google español de estados unidos'];
+  const latinas = () => speechSynthesis.getVoices().filter(v => /^es/i.test(v.lang) && !/^es[-_]ES/i.test(v.lang));
+  function vozElegida() {
+    const todas = speechSynthesis.getVoices();
+    let g = ''; try { g = localStorage.getItem('vozIA') || ''; } catch (e) {}
+    return todas.find(v => v.name === g)
+      || PREFERIDAS.map(n => latinas().find(v => v.name.toLowerCase().includes(n))).find(Boolean)
+      || latinas()[0] || todas.find(v => /^es/i.test(v.lang));
+  }
+  function aplicarVoz(u) {
+    const v = vozElegida();
+    u.lang = v ? v.lang : 'es-US';
+    if (v) u.voice = v;
+  }
+  function llenarVoces() {
+    const s = document.getElementById('sel-voz');
+    s.innerHTML = '';
+    speechSynthesis.getVoices().filter(v => /^es/i.test(v.lang)).forEach(v => s.add(new Option(v.name + ' (' + v.lang + ')', v.name)));
+    const v = vozElegida(); if (v) s.value = v.name;
+  }
+  speechSynthesis.addEventListener('voiceschanged', llenarVoces);
+  llenarVoces();
+  document.getElementById('sel-voz').onchange = e => { try { localStorage.setItem('vozIA', e.target.value); } catch (x) {} };
+  document.getElementById('probar-voz').onclick = () => {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance('Hola, soy tu asistente. Así suena mi voz.');
+    const elegido = speechSynthesis.getVoices().find(v => v.name === document.getElementById('sel-voz').value);
+    if (elegido) { u.voice = elegido; u.lang = elegido.lang; } else aplicarVoz(u);
+    speechSynthesis.speak(u);
+  };
+$('hablar').onclick = () => {
+  if (!Rec) return estado('Este navegador no reconoce voz. Usa Chrome.');
+  if (!window.opener) return estado('Abre esta página con el botón de voz del dashboard.');
+  speechSynthesis.cancel();
+  activo = true;
+  escuchar();
+};
+$('parar').onclick = () => {
+  activo = false;
+  if (rec) rec.abort();
+  speechSynthesis.cancel();
+  estado('En pausa.');
+};
+window.addEventListener('message', e => {
+  if (e.source !== window.opener || !e.data || e.data.tipo !== 'respuesta') return;
+  esperando = false;
+  linea('IA', e.data.texto);
+  if (activo) decir(e.data.texto);
+});
+</script>
+</body>
+</html>
